@@ -9,8 +9,9 @@ number of validations, set by the application configuration
 
 **Authentication:** every endpoint in these issues requires the API key
 (`verify_api_key`). Missing or invalid key → `401`.
-When satisfied, the team calls `POST /submit` with the `run_id` to place a
-re-evaluated setting on the leaderboard.
+When satisfied, the team calls `POST /validate` again with `"submit": true`:
+the setting is re-evaluated server-side and the result is placed on the
+leaderboard. There is no separate `/submit` endpoint.
 
 ---
 
@@ -21,12 +22,10 @@ re-evaluated setting on the leaderboard.
 Track implementation of platform requirements PLAT-1..PLAT-5.
 
 - [ ] #1 Run creation API (PLAT-2)
-- [ ] #2 `/validate` requires `run_id`, never touches leaderboard (PLAT-1, PLAT-2)
-- [ ] #3 `/submit` linked to a run (PLAT-1, PLAT-2)
-- [ ] #4 Out-of-range inputs rejected with 422, not charged (PLAT-3)
-- [ ] #5 `GET /task` exposes ranges, model version, threshold, remaining quota (PLAT-4)
-- [ ] #6 No charge on platform/model errors (PLAT-5)
-- [ ] #7 Test coverage for runs and quota rules
+- [ ] #2 `/validate` requires `run_id`, validates input before charge (422), no charge on platform errors, no leaderboard write when `submit=false` (PLAT-1, PLAT-2, PLAT-3, PLAT-5)
+- [ ] #3 `/validate` with `submit=true` re-evaluates and stores on leaderboard, no write on platform errors (PLAT-1, PLAT-2, PLAT-5)
+- [ ] #4 `GET /task` exposes ranges, model version, threshold, remaining quota (PLAT-4)
+- [ ] #5 Test coverage for runs and quota rules
 
 ---
 
@@ -65,16 +64,27 @@ evaluations so a submission can report how many evaluations its run used.
 
 ---
 
-## Issue 2 — feat(api): `/validate` requires `run_id` and never touches leaderboard (PLAT-1, PLAT-2)
+## Issue 2 — feat(api): `/validate` requires `run_id`, validates input before charge, no charge on platform errors, default mode never touches leaderboard (PLAT-1, PLAT-2, PLAT-3, PLAT-5)
 
-**Labels:** `enhancement`, `api`
+**Labels:** `enhancement`, `api`, `quota`, `reliability`
 
 ### Description
-`/validate` evaluates a setting within a run and returns the score. It must
-never write to the leaderboard.
+`/validate` evaluates a setting within a run and returns the score. With
+`submit` omitted or `false` it must never write to the leaderboard (submission
+mode is Issue 3).
+
+Input must be fully checked (schema + task `BOUNDS`) before any quota charge or
+run slot consumption. Today invalid input falls into the generic `except` and
+returns `500`, and quota is charged before the input check. Note `cuinj`/`fel`
+`Input` models use `extra="allow"`, so pydantic alone does not enforce ranges.
+
+Platform or model service errors must not cost the team. Today charges happen
+before evaluation (`charge_validation_quota`, `job_manager.py`) and failed
+background jobs store a fake `FAILURE_SCORE` result.
 
 ### Request
-`POST /validate` `{ "run_id": "...", "input": { ...task parameters... } }`
+`POST /validate` `{ "run_id": "...", "input": { ...task parameters... }, "submit": false }`
+- `submit` optional boolean, default `false`.
 
 ### Acceptance criteria
 - [ ] Missing `run_id` → `422`.
@@ -83,55 +93,61 @@ never write to the leaderboard.
 - [ ] Run validation limit reached → `429` with `{ max_validations, validations_used }`.
 - [ ] Response includes `job_id`, `run_id`, `validations_used`, `remaining`.
 - [ ] `GET /jobs/{job_id}` result includes `run_id`.
-- [ ] No leaderboard writes on this path (test asserts).
+- [ ] No leaderboard writes when `submit` is `false`/omitted (test asserts).
+- [ ] Check order: API key → run `404`/`403` → pydantic schema → task `BOUNDS`
+      per field → consume run slot / charge quota.
+- [ ] Invalid input → `422` with per-field errors (name, value, allowed range).
+- [ ] On `422`: no quota charge, no run slot consumed (tests assert counts unchanged).
+- [ ] Applies for both `submit=false` and `submit=true`.
+- [ ] On evaluation exception / model service error: quota charge refunded and run slot released.
+- [ ] Job status becomes `failed` with error message (no fake `FAILURE_SCORE`).
+- [ ] User errors (`422`) and successful evaluations charge as expected.
 
 ### Implementation notes
 - `src/slacathon/main.py` `validate()` (~L346): consume run slot atomically,
   store `run_id` on job (`jobs` table column), dispatch to the run's task.
+- Reserve-then-commit: reserve run slot + quota on enqueue, commit on success,
+  release on failure (`run_validation_job` in `main.py`, `charge_quota` and
+  `release_run_validation` in `db.py`).
+- Add bounds check helper: iterate task `INPUT_LABELS`/`BOUNDS` pairs, collect
+  all violations, raise `HTTPException(422, detail=[...])`. Run it before
+  `try_consume_run_validation`.
 
 ---
 
-## Issue 3 — feat(api): `/submit` places a re-evaluated setting linked to a run (PLAT-1, PLAT-2)
+## Issue 3 — feat(api): `/validate` with `submit=true` re-evaluates and stores on leaderboard (PLAT-1, PLAT-2, PLAT-5)
 
 **Labels:** `enhancement`, `api`, `leaderboard`
 
 ### Description
-`/submit` re-evaluates the setting server-side and places it on the leaderboard,
-reporting the number of evaluations its run used.
+Submission reuses `/validate`. When the request carries `"submit": true` the
+setting is evaluated again server-side and the result is placed on the
+leaderboard, reporting the number of evaluations its run used. The standalone
+`/submit` endpoint is removed (or kept as a deprecated alias that forwards to
+`/validate` with `submit=true`).
 
 ### Request
-`POST /submit` `{ "run_id": "...", "input": { ... } }`
+`POST /validate` `{ "run_id": "...", "input": { ... }, "submit": true }`
 
 ### Acceptance criteria
-- [ ] Run ownership checked (`403`/`404`).
+- [ ] Same checks and order as `submit=false` (Issue 2): API key, run ownership (`403`/`404`), input schema/bounds (`422`).
 - [ ] Setting re-evaluated server-side; client score never trusted.
 - [ ] Leaderboard entry stores `run_id` and `evaluations_used` (= run's `validations_used` at submit time).
 - [ ] `/leaderboard` exposes `evaluations_used` per entry.
-- [ ] Submission does not consume a run validation slot.
+- [ ] Submission run does not consume a run validation slot (`validations_used` unchanged).
+- [ ] Response same shape as validation, plus `submitted: true` and leaderboard entry id.
+- [ ] `GET /jobs/{job_id}` result includes `submitted` flag.
+- [ ] Platform/model error during submission → `5xx`/`503`, no quota charge, nothing written to leaderboard; job `failed`.
 
 ### Implementation notes
-- `db.py`: add `run_id`, `evaluations_used` columns to `leaderboard` (migration for existing DB).
-- `main.py` `submit_result()` (~L278).
+- Add `submit: bool = False` to the `/validate` request model in `main.py` `validate()` (~L346).
+- Branch in `run_validation_job`: on `submit=True` skip `try_consume_run_validation`, on success write leaderboard row.
+- `db.py`: add `run_id`, `evaluations_used` columns to `leaderboard` (migration for existing DB); add `submitted` column to `jobs`.
+- Remove or alias existing `submit_result()` (~L278).
 
 ---
 
-## Issue 4 — fix(api): reject out-of-range inputs with 422 without charging quota (PLAT-3)
-
-**Labels:** `bug`, `api`, `quota`
-
-### Description
-Today invalid input can fall into the generic `except` and return `500`, and on
-`/submit` quota is charged before input validation.
-
-### Acceptance criteria
-- [ ] Input validated against pydantic schema + task `BOUNDS` before any charge.
-- [ ] Response `422` with per-field errors (name, value, allowed range).
-- [ ] No quota charge and no run slot consumed (tests assert counts unchanged).
-- [ ] Applies to both `/validate` and `/submit`.
-
----
-
-## Issue 5 — feat(api): `GET /task` exposes ranges, model version, solved threshold, remaining quota (PLAT-4)
+## Issue 4 — feat(api): `GET /task` exposes ranges, model version, solved threshold, remaining quota (PLAT-4)
 
 **Labels:** `enhancement`, `api`
 
@@ -147,42 +163,22 @@ Today invalid input can fall into the generic `except` and return `500`, and on
 
 ---
 
-## Issue 6 — fix(api): do not charge quota on platform or model service errors (PLAT-5)
-
-**Labels:** `bug`, `quota`, `reliability`
-
-### Description
-Charges happen before evaluation (`charge_validation_quota`, `job_manager.py`)
-and failed background jobs currently store a fake `FAILURE_SCORE` result.
-
-### Acceptance criteria
-- [ ] On evaluation exception / model service error: quota charge refunded and run slot released.
-- [ ] Job status becomes `failed` with error message (no fake score).
-- [ ] `/submit` platform error → `5xx`/`503`, no charge.
-- [ ] User errors (422) and successful evaluations behave as before.
-
-### Implementation notes
-- Reserve-then-commit: reserve on enqueue, commit on success, release on failure
-  (`run_validation_job` in `main.py`, `charge_quota` in `db.py`).
-
----
-
-## Issue 7 — test: coverage for runs and quota rules
+## Issue 5 — test: coverage for runs and quota rules
 
 **Labels:** `test`
 
 - [ ] `tests/test_runs.py`: create/get/list runs, foreign run 403, limit 429.
-- [ ] `/validate` never writes leaderboard; `/submit` stores `evaluations_used`.
+- [ ] `/validate` `submit=false` never writes leaderboard; `submit=true` stores `evaluations_used`, does not consume slot.
 - [ ] Out-of-range → 422, counts unchanged.
 - [ ] Simulated task exception → no charge, job `failed`.
 - [ ] `/task` returns all fields with API key; `401` without.
-- [ ] Every run/validate/submit/task endpoint returns `401` without API key.
+- [ ] Every run/validate/task endpoint returns `401` without API key.
 
 ---
 
 ## Open questions
 0. Later: allow per-task override of the max validations per run?
 1. Do runs expire or can a team close a run explicitly?
-2. Is `/submit` allowed when the run has exhausted its validations? (proposed: yes)
+2. Is `submit=true` allowed when the run has exhausted its validations? (proposed: yes)
 3. Can a run be submitted more than once? (proposed: yes, latest/best kept per leaderboard rules)
 4. Does the global per-user quota still apply on top of the per-run limit? (proposed: yes)
