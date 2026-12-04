@@ -19,68 +19,56 @@ Liveness probe. Used by Kubernetes readiness/liveness probes.
 
 ### `GET /task`
 
-Returns the active task's full configuration: input schema, parameter labels, bounds, scoring direction.
+Public. Returns **an array** with one normalized object per registered task,
+ordered by `id`. Includes tasks whose module is no longer present
+(`status: "not available"`). Exactly one entry has `active: true`: the task
+selected by `SLACATHON_TASK`, the one `/validate` and `/submit` evaluate.
 
-**Response 200**
-```json
-{
-  "name": "Beamline Guru",
-  "input_schema": { ... },
-  "result_schema": { ... },
-  "parameter_labels": ["q1", "q2", "q3", "d2", "d3"],
-  "bounds": [[-10.0, 10.0], [-10.0, 10.0], [-10.0, 10.0], [-10.0, 10.0], [-10.0, 10.0]],
-  "target": 0.0,
-  "minimize": true,
-  "failure_score": 1e10,
-  "max_validations_per_user": 10000
-}
-```
-
----
-
-### `GET /tasks`
-
-Public list of every registered task, including tasks whose model service is
-currently unreachable (`status: "not available"`). One object per task. Exactly
-one task has `active: true` (the task selected by `SLACATHON_TASK`).
-
-Task info is cached in the database and served from there while valid. Validity
-is `SLACATHON_TASK_INFO_TTL_SECONDS` (default 60). When expired, info is
-refreshed from the task module / model service (`/model/info`, `/inputs`,
-`/outputs`). If the model service is unreachable the last good info is kept and
-a retry is scheduled after 30 seconds. `info_expires_at` tells when the entry
-will be refreshed next.
+Task info is cached in the database (`tasks` table) and served from there while
+valid (`SLACATHON_TASK_INFO_TTL_SECONDS`, default 60). When expired it is
+rebuilt from the task module and, for model-backed tasks, from the model service
+(`/model/info`, `/inputs`, `/outputs`). If the model service is unreachable the
+last good value is kept and a retry is scheduled after 30 s. Raw model payloads
+are never exposed here.
 
 **Response 200**
 ```json
 [
   {
-    "id": 1,
+    "id": 2,
     "module": "fel",
-    "name": "FEL Guru",
+    "name": "FEL Pulse Intensity",
     "status": "available",
     "active": true,
+    "model_version": "22",
     "inputs": [
-      {"name": "q1", "min": -10.0, "max": 10.0},
-      {"name": "q2", "min": -10.0, "max": 10.0}
+      {"name": "QUAD:LI29:401:BCTRL", "min": 11.776640892028809, "max": 14.72998332977295, "default": 13.422246932983398, "unit": null}
     ],
-    "target": 0.0,
+    "outputs": [
+      {"name": "hxr_pulse_intensity", "unit": null}
+    ],
+    "objective": {
+      "target": -4.0,
+      "minimize": true,
+      "failure_score": 1e10,
+      "output": "hxr_pulse_intensity"
+    },
+    "limits": {"max_validations_per_user": 10000},
+    "parameter_labels": ["QUAD:LI29:401:BCTRL"],
+    "bounds": [[11.776640892028809, 14.72998332977295]],
+    "target": -4.0,
     "minimize": true,
     "failure_score": 1e10,
     "max_validations_per_user": 10000,
-    "model_version": "1.2.0",
-    "model_url": "http://fel-model:8080",
-    "model": {
-      "url": "http://fel-model:8080",
-      "available": true,
-      "errors": null,
-      "info": {"version": "1.2.0", "...": "..."},
-      "inputs": [{"name": "q1", "...": "..."}],
-      "outputs": [{"name": "score", "...": "..."}]
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "QUAD:LI29:401:BCTRL": {"type": "number", "minimum": 11.776640892028809, "maximum": 14.72998332977295, "default": 13.422246932983398}
+      },
+      "required": ["QUAD:LI29:401:BCTRL"],
+      "additionalProperties": false
     },
-    "input_schema": { ... },
-    "result_schema": { ... },
-    "info_expires_at": "2026-12-03T10:15:00+00:00"
+    "result_schema": { ... }
   }
 ]
 ```
@@ -88,14 +76,25 @@ will be refreshed next.
 | Field | Meaning |
 |---|---|
 | `id` | Stable numeric id assigned at registration (persisted in DB) |
-| `module` | Python module name under `slacathon.tasks` (`cuinj`, `fel`, `flat_beam`) |
-| `status` | `available` or `not available` (module no longer present at startup) |
-| `active` | `true` for the task currently served by `/task`, `/validate`, `/submit` |
-| `inputs` | Parameter names with bounds, derived from `INPUT_LABELS` / `BOUNDS` |
-| `model_version` | Version reported by the model service, else the module `MODEL_VERSION`, else `null` |
-| `model_url` | Base URL of the backing model service; `null` for pure-code tasks |
-| `model` | Raw model service info; `null` for pure-code tasks (e.g. `flat_beam`). `available: false` with `errors` when any model endpoint failed |
-| `info_expires_at` | ISO-8601 UTC time after which info is refreshed |
+| `module` | Python module under `slacathon.tasks` (`cuinj`, `fel`, `flat_beam`) |
+| `name` | Human-readable task name (`TASK_NAME`) |
+| `status` | `available`, or `not available` when the module is gone |
+| `active` | `true` for the task currently evaluated by `/validate` / `/submit` |
+| `model_version` | Version reported by the model service, else module `MODEL_VERSION`, else `null` |
+| `inputs` | Tunable parameters. `name`/`min`/`max` from the task module (`INPUT_LABELS`/`BOUNDS`); `default`/`unit` from the model service when available, else pydantic default / `null` |
+| `outputs` | Model outputs (`name`, `unit`); `[{"name": "score"}]` for pure-code tasks |
+| `objective` | Scoring in **score frame**: `target`, `minimize`, `failure_score` from the module; `output` names the model output the score is derived from, or `null` |
+| `limits` | Quota limits (`max_validations_per_user`) |
+| `input_schema` | JSON schema for the `/validate` input object, one bounded `number` per input, no extra keys |
+| `result_schema` | JSON schema of the evaluation result |
+| `parameter_labels`, `bounds`, `target`, `minimize`, `failure_score`, `max_validations_per_user` | Legacy flat keys, same values as `inputs` / `objective` / `limits` |
+
+Clients should pick the entry with `active: true`:
+```python
+tasks = requests.get(f"{base}/task").json()
+task = next(t for t in tasks if t["active"])
+labels, bounds = task["parameter_labels"], task["bounds"]
+```
 
 ---
 

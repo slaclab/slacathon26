@@ -1,8 +1,46 @@
 import os
+import socket
 import tempfile
+import threading
+import time
 import pytest
 from unittest.mock import AsyncMock, patch
 from fastapi.testclient import TestClient
+
+
+def _free_port() -> int:
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+# Point model-backed tasks at the fake model service. Must run before any task
+# module is imported, since task modules read their URL at import time.
+FAKE_MODEL_PORT = _free_port()
+FAKE_MODEL_BASE = f"http://127.0.0.1:{FAKE_MODEL_PORT}"
+os.environ["CUINJ_URL"] = f"{FAKE_MODEL_BASE}/cuinj"
+os.environ["FEL_URL"] = f"{FAKE_MODEL_BASE}/fel"
+
+
+@pytest.fixture(scope="session", autouse=True)
+def fake_model_server():
+    """Run the fake model service in a background thread for the whole session."""
+    import uvicorn
+    from slacathon.dev.fake_model import create_app
+
+    server = uvicorn.Server(uvicorn.Config(
+        create_app(), host="127.0.0.1", port=FAKE_MODEL_PORT, log_level="warning",
+    ))
+    thread = threading.Thread(target=server.run, daemon=True)
+    thread.start()
+    deadline = time.time() + 10
+    while not server.started:
+        if time.time() > deadline:
+            raise RuntimeError("fake model server did not start")
+        time.sleep(0.05)
+    yield FAKE_MODEL_BASE
+    server.should_exit = True
+    thread.join(timeout=5)
 
 
 @pytest.fixture(scope="session")

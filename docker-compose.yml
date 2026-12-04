@@ -9,10 +9,24 @@ services:
       - SLACATHON_SMTP_HOST=mailpit
       - SLACATHON_SMTP_PORT=1025
       - SLACATHON_PUBLIC_URL=http://localhost:8000
+      # Local fake model service (override with real URLs to hit ard-modeling-service)
+      - CUINJ_URL=http://fake-model:9000/cuinj
+      - FEL_URL=http://fake-model:9000/fel
     depends_on:
       - mailpit
+      - fake-model
     working_dir: /workspaces/slacathon26
     command: sleep infinity
+
+  fake-model:
+    build: .
+    volumes:
+      - .:/workspaces/slacathon26
+    working_dir: /workspaces/slacathon26
+    environment:
+      - PYTHONPATH=/workspaces/slacathon26/src
+    command: python -m slacathon.dev.fake_model --host 0.0.0.0 --port 9000
+    restart: unless-stopped
 
   mailpit:
     image: axllent/mailpit:latest

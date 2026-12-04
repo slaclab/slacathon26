@@ -31,6 +31,9 @@ TARGET: float                   # score at which the problem is considered solve
 MINIMIZE: bool                  # True = lower score is better
 FAILURE_SCORE: float            # returned on error (default 1e10)
 MAX_VALIDATIONS_PER_USER: int   # per-user quota override
+OBJECTIVE_OUTPUT: str | None    # model output the score is derived from (None if n/a)
+
+def info() -> dict: ...         # task description for GET /task (see below)
 ```
 
 ## Minimal Example
@@ -65,7 +68,18 @@ TARGET = 0.0
 MINIMIZE = True
 FAILURE_SCORE = 1.0e10
 MAX_VALIDATIONS_PER_USER = 10000
+OBJECTIVE_OUTPUT = None
+
+
+def info() -> dict:
+    # Pure-code task: no model service behind it.
+    return {**base_info(sys.modules[__name__]), "model_url": None, "model": None}
 ```
+
+`base_info` lives in `slacathon.tasks.base` (also `import sys`). Model-backed
+tasks return `model_info(sys.modules[__name__], session, MODEL_URL)` instead,
+which enriches inputs/outputs/version from the service `/model/info`, `/inputs`,
+`/outputs`.
 
 Activate it:
 
@@ -97,6 +111,11 @@ curl http://localhost:8000/slacathon26/task
 
 ## Input Schema
 
-`Input` is a Pydantic model. `GET /task` returns its JSON schema. Client libraries use this to discover parameter names and bounds dynamically.
+`Input` is a Pydantic model used to validate `/validate` payloads. `GET /task`
+returns an **array**, one object per registered task; each object carries
+`inputs` (`name`/`min`/`max`/`default`/`unit`, built from `INPUT_LABELS`/`BOUNDS`
+plus model service info) and an `input_schema` generated from them (bounded
+numbers, no extra keys). Clients pick the entry with `active: true` to discover
+parameter names and bounds.
 
 Use `model_config = {"extra": "forbid"}` for strict tasks (unknown fields rejected) or `{"extra": "allow"}` for tasks where the model service may consume extra inputs (e.g. `fel`).

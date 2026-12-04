@@ -49,7 +49,9 @@ class XoptOptimizer:
             "Content-Type": "application/json"
         })
 
-        self.task_info = self._request("GET", "/task")
+        tasks = self._request("GET", "/task")  # list of tasks, one has active=true
+        tasks = tasks if isinstance(tasks, list) else []
+        self.task_info = next((t for t in tasks if t.get("active")), tasks[0] if tasks else {})
         self.input_labels = self.task_info.get("parameter_labels") or ["x1", "x2", "x3", "x4", "x5"]
         self.bounds = self.task_info.get("bounds") or [(-10.0, 10.0)] * len(self.input_labels)
 

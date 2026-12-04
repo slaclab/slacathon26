@@ -1,9 +1,10 @@
 import os
+import sys
 import time
 import requests
 from requests.adapters import HTTPAdapter
 
-from .base import TaskInput, TaskResult
+from .base import MODEL_ENDPOINTS, TaskInput, TaskResult, model_info
 
 
 FEL_URL = os.getenv("FEL_URL", "https://ard-modeling-service.slac.stanford.edu/fel")
@@ -46,6 +47,7 @@ TARGET = -4.0
 MINIMIZE = True
 FAILURE_SCORE = 1.0e10
 MAX_VALIDATIONS_PER_USER = 10000
+OBJECTIVE_OUTPUT = "hxr_pulse_intensity"
 
 
 def validate(data: Input) -> Result:
@@ -57,7 +59,7 @@ def validate(data: Input) -> Result:
 
     time0 = time.time()
     try:
-        resp = session.post(f"{FEL_URL}/predict", json={"inputs": inputs}, timeout=30)
+        resp = session.post(f"{FEL_URL}{MODEL_ENDPOINTS['predict']}", json={"inputs": inputs}, timeout=30)
         resp.raise_for_status()
         intensity = float(resp.json()["outputs"]["hxr_pulse_intensity"])
     except Exception as e:
@@ -72,3 +74,7 @@ def validate(data: Input) -> Result:
         message=f"hxr_pulse_intensity is {intensity} mJ (solved at 4 mJ)",
         evaltime=dt
     )
+
+
+def info() -> dict:
+    return model_info(sys.modules[__name__], session, FEL_URL)

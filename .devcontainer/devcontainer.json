@@ -3,11 +3,12 @@
   "dockerComposeFile": "../docker-compose.yml",
   "service": "app",
   "workspaceFolder": "/workspaces/slacathon26",
-  "forwardPorts": [8000, 2222, "mailpit:8025"],
+  "forwardPorts": [8000, 2222, "mailpit:8025", "fake-model:9000"],
   "portsAttributes": {
     "8000": { "label": "FastAPI" },
     "2222": { "label": "SSH" },
-    "mailpit:8025": { "label": "Mailpit UI" }
+    "mailpit:8025": { "label": "Mailpit UI" },
+    "fake-model:9000": { "label": "Fake model service" }
   },
   "features": {
     "ghcr.io/devcontainers/features/sshd:1": {

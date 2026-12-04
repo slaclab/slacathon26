@@ -172,3 +172,5 @@ logs/
 *.bak
 .memory
 .claude
+# Local issue drafts / notes
+docs/issues/

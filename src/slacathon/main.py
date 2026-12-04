@@ -13,7 +13,7 @@ from pydantic import BaseModel, EmailStr
 
 from .captcha import create_challenge, verify_captcha
 from .email_service import send_verification_email, send_api_key_email
-from .task_loader import load_active_task
+from .task_loader import load_active_task, list_public_tasks, register_tasks
 from .middleware import (
     verify_api_key,
     get_tracker,
@@ -52,6 +52,7 @@ async def _cleanup_loop():
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    await asyncio.get_running_loop().run_in_executor(None, register_tasks)
     task = asyncio.create_task(_cleanup_loop())
     yield
     task.cancel()
@@ -222,18 +223,13 @@ async def health():
 
 
 @app.get("/task")
-async def get_task_info():
-    return {
-        "name": getattr(TASK, "TASK_NAME", "Unknown Task"),
-        "input_schema": TASK.Input.model_json_schema(),
-        "result_schema": TASK.Result.model_json_schema(),
-        "parameter_labels": getattr(TASK, "INPUT_LABELS", None),
-        "bounds": getattr(TASK, "BOUNDS", None),
-        "target": getattr(TASK, "TARGET", None),
-        "minimize": getattr(TASK, "MINIMIZE", None),
-        "failure_score": getattr(TASK, "FAILURE_SCORE", None),
-        "max_validations_per_user": getattr(TASK, "MAX_VALIDATIONS_PER_USER", None),
-    }
+async def get_task_info() -> list[dict]:
+    """Public list of registered tasks, one normalized object per task.
+
+    Exactly one entry has active=true. Info is served from the DB cache while
+    valid and refreshed from the task module / model service when expired.
+    """
+    return await asyncio.get_running_loop().run_in_executor(None, list_public_tasks)
 
 @app.get("/team")
 async def team_page():

@@ -45,6 +45,7 @@ where = ["src"]
 
 [tool.setuptools.package-data]
 "slacathon.tasks.data" = ["fort.1"]
+"slacathon.dev" = ["fixtures/*/*.json"]
 
 [tool.setuptools]
 include-package-data = true

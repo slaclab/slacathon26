@@ -11,6 +11,7 @@ import logging
 import sqlite3
 import threading
 import time
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -42,6 +43,17 @@ def init_db() -> None:
             conn.execute("PRAGMA synchronous = NORMAL")
             conn.execute("PRAGMA foreign_keys = ON")
             conn.execute("PRAGMA busy_timeout = 5000")
+
+            # A pre-registry `tasks` table (task_id/public_task_id) may exist in older
+            # DBs. Keep its data aside as `tasks_legacy` so the registry table below
+            # can be created with the current schema (rebuilt from code at startup).
+            cols = {r[1] for r in conn.execute("PRAGMA table_info(tasks)").fetchall()}
+            if cols and "module" not in cols:
+                logger.warning(
+                    "Renaming legacy 'tasks' table (columns: %s) to 'tasks_legacy'", sorted(cols)
+                )
+                conn.execute("DROP TABLE IF EXISTS tasks_legacy")
+                conn.execute("ALTER TABLE tasks RENAME TO tasks_legacy")
 
             conn.executescript("""
                 CREATE TABLE IF NOT EXISTS users (
@@ -80,6 +92,18 @@ def init_db() -> None:
                     score REAL NOT NULL,
                     solved INTEGER NOT NULL DEFAULT 0,
                     timestamp REAL NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS tasks (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    module TEXT NOT NULL UNIQUE,
+                    name TEXT,
+                    status TEXT NOT NULL DEFAULT 'available'
+                        CHECK(status IN ('available', 'not available')),
+                    info_json TEXT,
+                    info_expires_at TEXT,
+                    registered_at REAL NOT NULL,
+                    updated_at REAL NOT NULL
                 );
 
                 CREATE INDEX IF NOT EXISTS idx_users_display ON users(display_name);
@@ -430,6 +454,118 @@ def charge_quota(
 
 
 
+
+
+# -----------------------
+# Tasks registry
+# -----------------------
+
+TASK_AVAILABLE = "available"
+TASK_NOT_AVAILABLE = "not available"
+
+
+def _task_row_to_dict(row: sqlite3.Row) -> dict:
+    expires = row["info_expires_at"]
+    return {
+        "id": int(row["id"]),
+        "module": row["module"],
+        "name": row["name"],
+        "status": row["status"],
+        "info": _json_loads(row["info_json"]),
+        "info_expires_at": datetime.fromisoformat(expires) if expires else None,
+        "registered_at": row["registered_at"],
+        "updated_at": row["updated_at"],
+    }
+
+
+def sync_tasks(entries: list[dict]) -> None:
+    """Register tasks found in code; mark DB tasks missing from code as not available.
+
+    Each entry: {"module", "name", "info", "info_expires_at": datetime | None}.
+    Existing rows keep their id.
+    """
+    now = time.time()
+    with _lock:
+        conn = _connect()
+        try:
+            for e in entries:
+                expires = e.get("info_expires_at")
+                conn.execute(
+                    """
+                    INSERT INTO tasks (module, name, status, info_json, info_expires_at, registered_at, updated_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(module) DO UPDATE SET
+                        name = excluded.name,
+                        status = excluded.status,
+                        info_json = excluded.info_json,
+                        info_expires_at = excluded.info_expires_at,
+                        updated_at = excluded.updated_at
+                    """,
+                    (
+                        e["module"], e.get("name"), TASK_AVAILABLE, _json_dumps(e.get("info")),
+                        expires.isoformat() if expires else None, now, now,
+                    ),
+                )
+            modules = [e["module"] for e in entries]
+            placeholders = ",".join("?" for _ in modules)
+            where = f"module NOT IN ({placeholders})" if modules else "1=1"
+            conn.execute(
+                f"UPDATE tasks SET status = ?, updated_at = ? WHERE status != ? AND {where}",
+                (TASK_NOT_AVAILABLE, now, TASK_NOT_AVAILABLE, *modules),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+
+
+def list_tasks_db() -> list[dict]:
+    with _lock:
+        conn = _connect()
+        try:
+            rows = conn.execute("SELECT * FROM tasks ORDER BY id").fetchall()
+            return [_task_row_to_dict(r) for r in rows]
+        finally:
+            conn.close()
+
+
+def get_task_by_id(task_id: int) -> dict | None:
+    with _lock:
+        conn = _connect()
+        try:
+            row = conn.execute("SELECT * FROM tasks WHERE id = ?", (task_id,)).fetchone()
+            return _task_row_to_dict(row) if row else None
+        finally:
+            conn.close()
+
+
+def get_task_by_module(module: str) -> dict | None:
+    with _lock:
+        conn = _connect()
+        try:
+            row = conn.execute("SELECT * FROM tasks WHERE module = ?", (module,)).fetchone()
+            return _task_row_to_dict(row) if row else None
+        finally:
+            conn.close()
+
+
+def update_task_info(module: str, info: dict | None, expires_at: datetime) -> None:
+    """Store task info and its expiry datetime. info=None keeps the stored info (expiry only)."""
+    with _lock:
+        conn = _connect()
+        try:
+            if info is None:
+                conn.execute(
+                    "UPDATE tasks SET info_expires_at = ?, updated_at = ? WHERE module = ?",
+                    (expires_at.isoformat(), time.time(), module),
+                )
+            else:
+                conn.execute(
+                    "UPDATE tasks SET info_json = ?, name = ?, info_expires_at = ?, updated_at = ? WHERE module = ?",
+                    (_json_dumps(info), info.get("name"), expires_at.isoformat(), time.time(), module),
+                )
+            conn.commit()
+        finally:
+            conn.close()
 
 
 # -----------------------

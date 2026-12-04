@@ -375,7 +375,8 @@ a.back:hover {
       try {
         const res = await fetch('/slacathon26/task');
         if (res.ok) {
-          const task = await res.json();
+          const tasks = await res.json();  // array, one entry has active=true
+          const task = tasks.find(t => t.active) || tasks[0] || {};
           currentLabels = task.parameter_labels || null;
           const header = document.getElementById('input-header');
           if (header && currentLabels && currentLabels.length) {

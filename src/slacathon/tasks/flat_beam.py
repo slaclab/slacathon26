@@ -1,8 +1,10 @@
-import numpy as np
+import sys
 import time
+
+import numpy as np
 from pydantic import BaseModel
 
-from .base import TaskInput, TaskResult
+from .base import TaskInput, TaskResult, base_info
 
 try:
     import importlib.resources as pkg_resources
@@ -173,3 +175,8 @@ TARGET = 0.0
 MINIMIZE = True
 FAILURE_SCORE = 1.0e10
 MAX_VALIDATIONS_PER_USER = 10000
+OBJECTIVE_OUTPUT = None
+
+
+def info() -> dict:
+    return {**base_info(sys.modules[__name__]), "model_url": None, "model": None}

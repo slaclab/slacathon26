@@ -1,9 +1,10 @@
 import os
+import sys
 import time
 import requests
 from requests.adapters import HTTPAdapter
 
-from .base import TaskInput, TaskResult
+from .base import MODEL_ENDPOINTS, TaskInput, TaskResult, model_info
 
 
 CUINJ_URL = os.getenv("CUINJ_URL", "https://ard-modeling-service.slac.stanford.edu/cuinj")
@@ -43,6 +44,7 @@ TARGET = 0.0
 MINIMIZE = True
 FAILURE_SCORE = 1.0e10
 MAX_VALIDATIONS_PER_USER = 10000
+OBJECTIVE_OUTPUT = None  # score is geometric mean of norm_emit_x/norm_emit_y
 
 
 def validate(data: Input) -> Result:
@@ -53,7 +55,7 @@ def validate(data: Input) -> Result:
 
     time0 = time.time()
     try:
-        resp = session.post(f"{CUINJ_URL}/predict", json={"inputs": inputs}, timeout=30)
+        resp = session.post(f"{CUINJ_URL}{MODEL_ENDPOINTS['predict']}", json={"inputs": inputs}, timeout=30)
         resp.raise_for_status()
         out = resp.json()["outputs"]
         # Combined transverse emittance (geometric mean of the two planes), in um.
@@ -69,3 +71,7 @@ def validate(data: Input) -> Result:
         message=f"combined norm. emittance is {emit} um (lower is better)",
         evaltime=dt
     )
+
+
+def info() -> dict:
+    return model_info(sys.modules[__name__], session, CUINJ_URL)

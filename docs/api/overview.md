@@ -27,7 +27,7 @@ REST over HTTP/1.1. No versioning prefix in URLs — the app is versioned by con
 | Group | Prefix | Auth required |
 |---|---|---|
 | Registration | `/register`, `/verify`, `/resend-key` | No |
-| Task metadata | `/task`, `/tasks` | No |
+| Task metadata | `/task` | No |
 | Validation jobs | `/validate`, `/jobs/{id}` | Yes |
 | Leaderboard submit | `/submit` | Yes |
 | Leaderboard view | `/leaderboard` | No |

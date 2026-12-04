@@ -56,6 +56,8 @@ class Settings(BaseSettings):
     altcha_hmac_key: str = Field(default="dev-hmac-key-change-in-prod")
     verify_timeout_hours: int = Field(default=24)
     cleanup_interval_minutes: int = Field(default=10)
+    # Validity of cached task info (model /model/info, /inputs, /outputs) stored in DB
+    task_info_ttl_seconds: int = Field(default=60)
 
     @field_validator("log_level", mode="before")
     @classmethod
