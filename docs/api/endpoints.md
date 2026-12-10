@@ -212,6 +212,74 @@ Resend API key to a verified email address.
 
 ## Protected — `X-API-Key` required
 
+### Runs
+
+A **run** is a sequence of validations of one task by one user. Every run has a
+fixed validation budget (`max_validations`) and a timeout (`timeout_seconds`),
+both copied into the run at creation from the task module
+(`MAX_VALIDATIONS_PER_RUN`, `RUN_TIMEOUT_SECONDS`) or from settings, so later
+config changes never affect existing runs. The run expires at
+`created_at + timeout_seconds`.
+
+Lifecycle: `open` → `closed`, with `close_reason`:
+
+| `close_reason` | When |
+|---|---|
+| `max_validations` | the last validation slot is used |
+| `timeout` | `now >= created_at + timeout_seconds` (closed on next read and by the cleanup loop) |
+| `user` | `POST /runs/{run_id}/close` |
+
+Caps per user and task: `SLACATHON_MAX_OPEN_RUNS_PER_USER` open runs and
+`SLACATHON_MAX_RUNS_PER_USER` runs in total (`429` when reached).
+
+Run object:
+
+```json
+{
+  "run_id": "6f1c2e0a-...",
+  "task": "fel",
+  "label": "try-1",
+  "status": "open",
+  "close_reason": null,
+  "max_validations": 500,
+  "validations_used": 0,
+  "remaining": 500,
+  "timeout_seconds": 3600,
+  "created_at": 1765400000.0,
+  "expires_at": 1765403600.0,
+  "time_left_seconds": 3600.0,
+  "closed_at": null
+}
+```
+
+`remaining` and `time_left_seconds` are `0` once the run is closed.
+
+#### `POST /tasks/{task_name}/runs`
+
+Open a run. `task_name` is the task `module` from `GET /task`. Body optional:
+`{"label": "<= 64 chars"}` (unknown fields rejected).
+
+| Status | Meaning |
+|---|---|
+| `201` | run object |
+| `404` | unknown task |
+| `409` | task registered but not available |
+| `422` | invalid body |
+| `429` | open-run or total-run cap reached |
+
+#### `GET /runs?task=<module>&status=open|closed`
+
+Caller's runs, newest first: `{"runs": [<run>, ...]}`.
+
+#### `GET /runs/{run_id}`
+
+`200` run object, `403` run of another user, `404` unknown run.
+
+#### `POST /runs/{run_id}/close`
+
+Close the run (`close_reason: "user"`). Closing an already closed run returns
+it unchanged. `403` / `404` as above.
+
 ### `POST /validate`
 
 Submit parameter inputs for asynchronous evaluation. Returns a `job_id` immediately; poll `GET /jobs/{job_id}` for results.

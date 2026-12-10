@@ -23,6 +23,10 @@ cp .env.example .env
 | `SLACATHON_MAX_QUERIES_PER_USER` | `10` | No | In-memory history buffer size per user |
 | `SLACATHON_MAX_VALIDATIONS_PER_USER` | `10000` | No | Hard quota per user (overridden by task constant) |
 | `SLACATHON_LEADERBOARD_SIZE` | `15` | No | Maximum leaderboard entries |
+| `SLACATHON_MAX_VALIDATIONS_PER_RUN` | `500` | No | Validation budget of a new run (task `MAX_VALIDATIONS_PER_RUN` overrides); copied into the run |
+| `SLACATHON_RUN_TIMEOUT_SECONDS` | `3600` | No | Run lifetime from creation (task `RUN_TIMEOUT_SECONDS` overrides); copied into the run |
+| `SLACATHON_MAX_OPEN_RUNS_PER_USER` | `4` | No | Open runs allowed per user and task (`0` = unlimited) |
+| `SLACATHON_MAX_RUNS_PER_USER` | `500` | No | Total runs allowed per user and task (`0` = unlimited) |
 | `SLACATHON_FAILURE_SCORE` | `1e10` | No | Score returned on task error (fallback) |
 | `SLACATHON_PUBLIC_URL` | `http://localhost:8000` | **Yes (prod)** | Base URL for email verification links |
 | `SLACATHON_SMTP_HOST` | `localhost` | **Yes (prod)** | SMTP server hostname |
@@ -33,7 +37,7 @@ cp .env.example .env
 | `SLACATHON_SMTP_FROM` | `noreply@slacathon26.local` | **Yes (prod)** | Sender address |
 | `SLACATHON_ALTCHA_HMAC_KEY` | `dev-hmac-key-change-in-prod` | **Yes (prod)** | CAPTCHA signing secret — change before deploying |
 | `SLACATHON_VERIFY_TIMEOUT_HOURS` | `24` | No | Verification link lifetime |
-| `SLACATHON_CLEANUP_INTERVAL_MINUTES` | `10` | No | Expired-user cleanup frequency |
+| `SLACATHON_CLEANUP_INTERVAL_MINUTES` | `10` | No | Cleanup frequency (expired unverified users, timed-out runs) |
 
 ## Task-specific Variables
 
