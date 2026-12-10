@@ -40,6 +40,9 @@ class Task(Protocol):
 
     OBJECTIVE_OUTPUT: str | None  # model output the score is derived from, if any
 
+    # Optional run overrides (fall back to SLACATHON_MAX_VALIDATIONS_PER_RUN /
+    # SLACATHON_RUN_TIMEOUT_SECONDS): MAX_VALIDATIONS_PER_RUN: int, RUN_TIMEOUT_SECONDS: int
+
     def validate(self, data: BaseModel) -> BaseModel:
         ...
 

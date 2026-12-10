@@ -30,6 +30,7 @@ from .job_manager import (
     charge_validation_quota,
     get_quota_info,
 )
+from .runs_api import router as runs_router
 from .settings import settings
 from . import db as _db
 
@@ -46,6 +47,9 @@ async def _cleanup_loop():
             n = _db.delete_expired_unverified_users()
             if n:
                 logger.info(f"Cleanup: removed {n} expired unverified user(s)")
+            closed = _db.close_expired_runs(time.time())
+            if closed:
+                logger.info(f"Cleanup: closed {closed} expired run(s)")
         except Exception:
             logger.exception("Cleanup loop error")
 
@@ -59,6 +63,7 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(root_path=settings.root_path, lifespan=lifespan)
+app.include_router(runs_router)
 app.mount("/static", StaticFiles(directory=str(_WEB_ROOT / "static")), name="static")
 
 TASK = load_active_task()

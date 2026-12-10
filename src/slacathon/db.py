@@ -106,6 +106,23 @@ def init_db() -> None:
                     updated_at REAL NOT NULL
                 );
 
+                CREATE TABLE IF NOT EXISTS runs (
+                    run_id TEXT PRIMARY KEY,
+                    user_id TEXT NOT NULL,
+                    task_name TEXT NOT NULL,
+                    label TEXT,
+                    status TEXT NOT NULL DEFAULT 'open'
+                        CHECK(status IN ('open', 'closed')),
+                    close_reason TEXT,
+                    max_validations INTEGER NOT NULL,
+                    validations_used INTEGER NOT NULL DEFAULT 0,
+                    timeout_seconds INTEGER NOT NULL,
+                    created_at REAL NOT NULL,
+                    closed_at REAL
+                );
+
+                CREATE INDEX IF NOT EXISTS idx_runs_user ON runs(user_id, task_name, status);
+                CREATE INDEX IF NOT EXISTS idx_runs_status ON runs(status, created_at);
                 CREATE INDEX IF NOT EXISTS idx_users_display ON users(display_name);
                 CREATE INDEX IF NOT EXISTS idx_jobs_user ON jobs(user_id);
                 CREATE INDEX IF NOT EXISTS idx_quota_user ON quota_charges(user_id);
@@ -674,3 +691,206 @@ def get_job(job_id: str) -> dict | None:
 
 
 
+
+
+# -----------------------
+# Runs
+# -----------------------
+
+RUN_OPEN = "open"
+RUN_CLOSED = "closed"
+CLOSE_MAX_VALIDATIONS = "max_validations"
+CLOSE_TIMEOUT = "timeout"
+CLOSE_USER = "user"
+
+
+class RunLimitError(RuntimeError):
+    """Raised when a user reached the open or total run cap for a task."""
+
+
+def _run_row_to_dict(row: sqlite3.Row) -> dict:
+    return {
+        "run_id": row["run_id"],
+        "user_id": row["user_id"],
+        "task_name": row["task_name"],
+        "label": row["label"],
+        "status": row["status"],
+        "close_reason": row["close_reason"],
+        "max_validations": int(row["max_validations"]),
+        "validations_used": int(row["validations_used"]),
+        "timeout_seconds": int(row["timeout_seconds"]),
+        "created_at": float(row["created_at"]),
+        "closed_at": row["closed_at"],
+    }
+
+
+def create_run(
+    run_id: str,
+    user_id: str,
+    task_name: str,
+    label: str | None,
+    max_validations: int,
+    timeout_seconds: int,
+    now: float,
+    max_open: int = 0,
+    max_total: int = 0,
+) -> dict:
+    """Atomically check the per user+task run caps (0 = unlimited) and insert an open run.
+
+    Raises RunLimitError when a cap is reached.
+    """
+    with _lock:
+        conn = _connect()
+        try:
+            conn.execute("BEGIN IMMEDIATE")
+            row = conn.execute(
+                "SELECT COUNT(*) AS total, "
+                "COALESCE(SUM(CASE WHEN status = ? AND created_at + timeout_seconds > ? THEN 1 ELSE 0 END), 0) AS open "
+                "FROM runs WHERE user_id = ? AND task_name = ?",
+                (RUN_OPEN, now, user_id, task_name),
+            ).fetchone()
+            if max_total and int(row["total"]) >= max_total:
+                conn.execute("ROLLBACK")
+                raise RunLimitError(f"Run limit of {max_total} reached for task '{task_name}'")
+            if max_open and int(row["open"]) >= max_open:
+                conn.execute("ROLLBACK")
+                raise RunLimitError(
+                    f"Open run limit of {max_open} reached for task '{task_name}'; close a run first"
+                )
+            conn.execute(
+                "INSERT INTO runs (run_id, user_id, task_name, label, status, max_validations, "
+                "validations_used, timeout_seconds, created_at) VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?)",
+                (run_id, user_id, task_name, label, RUN_OPEN, max_validations, timeout_seconds, now),
+            )
+            created = conn.execute("SELECT * FROM runs WHERE run_id = ?", (run_id,)).fetchone()
+            conn.execute("COMMIT")
+            return _run_row_to_dict(created)
+        except RunLimitError:
+            raise
+        except Exception:
+            try:
+                conn.execute("ROLLBACK")
+            except Exception:
+                pass
+            raise
+        finally:
+            conn.close()
+
+
+def get_run(run_id: str) -> dict | None:
+    with _lock:
+        conn = _connect()
+        try:
+            row = conn.execute("SELECT * FROM runs WHERE run_id = ?", (run_id,)).fetchone()
+            return _run_row_to_dict(row) if row else None
+        finally:
+            conn.close()
+
+
+def list_runs(user_id: str, task_name: str | None = None, status: str | None = None) -> list[dict]:
+    """Runs of a user, newest first, optionally filtered by task and status."""
+    sql = "SELECT * FROM runs WHERE user_id = ?"
+    params: list[Any] = [user_id]
+    if task_name is not None:
+        sql += " AND task_name = ?"
+        params.append(task_name)
+    if status is not None:
+        sql += " AND status = ?"
+        params.append(status)
+    sql += " ORDER BY created_at DESC, rowid DESC"
+    with _lock:
+        conn = _connect()
+        try:
+            return [_run_row_to_dict(r) for r in conn.execute(sql, params).fetchall()]
+        finally:
+            conn.close()
+
+
+def close_run(run_id: str, reason: str, now: float) -> bool:
+    """Close an open run. Returns True only for the call that actually closed it."""
+    with _lock:
+        conn = _connect()
+        try:
+            cur = conn.execute(
+                "UPDATE runs SET status = ?, close_reason = ?, closed_at = ? WHERE run_id = ? AND status = ?",
+                (RUN_CLOSED, reason, now, run_id, RUN_OPEN),
+            )
+            conn.commit()
+            return cur.rowcount == 1
+        finally:
+            conn.close()
+
+
+def close_expired_runs(now: float) -> int:
+    """Close every open run whose created_at + timeout_seconds is reached. Returns count."""
+    with _lock:
+        conn = _connect()
+        try:
+            cur = conn.execute(
+                "UPDATE runs SET status = ?, close_reason = ?, closed_at = created_at + timeout_seconds "
+                "WHERE status = ? AND created_at + timeout_seconds <= ?",
+                (RUN_CLOSED, CLOSE_TIMEOUT, RUN_OPEN, now),
+            )
+            conn.commit()
+            return cur.rowcount
+        finally:
+            conn.close()
+
+
+def try_consume_run_validation(run_id: str, now: float) -> int | None:
+    """Atomically take one validation slot of an open, not expired run.
+
+    Returns the new validations_used (the call's sequence number in the run), or
+    None if the run is closed, expired or full. Using the last slot closes the run
+    with reason 'max_validations'.
+    """
+    with _lock:
+        conn = _connect()
+        try:
+            conn.execute("BEGIN IMMEDIATE")
+            cur = conn.execute(
+                "UPDATE runs SET validations_used = validations_used + 1 "
+                "WHERE run_id = ? AND status = ? AND validations_used < max_validations "
+                "AND created_at + timeout_seconds > ?",
+                (run_id, RUN_OPEN, now),
+            )
+            if cur.rowcount != 1:
+                conn.execute("ROLLBACK")
+                return None
+            row = conn.execute(
+                "SELECT validations_used, max_validations FROM runs WHERE run_id = ?", (run_id,)
+            ).fetchone()
+            used = int(row["validations_used"])
+            if used >= int(row["max_validations"]):
+                conn.execute(
+                    "UPDATE runs SET status = ?, close_reason = ?, closed_at = ? WHERE run_id = ?",
+                    (RUN_CLOSED, CLOSE_MAX_VALIDATIONS, now, run_id),
+                )
+            conn.execute("COMMIT")
+            return used
+        except Exception:
+            try:
+                conn.execute("ROLLBACK")
+            except Exception:
+                pass
+            raise
+        finally:
+            conn.close()
+
+
+def release_run_validation(run_id: str) -> None:
+    """Give back one slot (e.g. platform error). Reopens a run closed only because it was full."""
+    with _lock:
+        conn = _connect()
+        try:
+            conn.execute(
+                "UPDATE runs SET validations_used = validations_used - 1, "
+                "status = CASE WHEN close_reason = ? THEN ? ELSE status END, "
+                "closed_at = CASE WHEN close_reason = ? THEN NULL ELSE closed_at END, "
+                "close_reason = CASE WHEN close_reason = ? THEN NULL ELSE close_reason END "
+                "WHERE run_id = ? AND validations_used > 0",
+                (CLOSE_MAX_VALIDATIONS, RUN_OPEN, CLOSE_MAX_VALIDATIONS, CLOSE_MAX_VALIDATIONS, run_id),
+            )
+            conn.commit()
+        finally:
+            conn.close()

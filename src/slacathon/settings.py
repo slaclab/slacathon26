@@ -38,6 +38,12 @@ class Settings(BaseSettings):
     max_validations_per_user: int = Field(default=10000)
     leaderboard_size: int = Field(default=15)
 
+    # Runs (limits copied into each run at creation; tasks may override the first two)
+    max_validations_per_run: int = Field(default=500, ge=1)
+    run_timeout_seconds: int = Field(default=3600, ge=1)
+    max_open_runs_per_user: int = Field(default=4, ge=0)  # per user+task, 0 = unlimited
+    max_runs_per_user: int = Field(default=500, ge=0)  # total per user+task, 0 = unlimited
+
     # Failure handling (fallback, tasks can override via FAILURE_SCORE)
     failure_score: float = Field(default=1.0e10)
 
